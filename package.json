@@ -21,6 +21,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "prebuild": "bash scripts/ci-context.sh",
     "build": "tsdown",
     "test": "vitest run",
     "test:linters": "node test/linter-integration.mjs",

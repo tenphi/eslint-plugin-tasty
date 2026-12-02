@@ -331,9 +331,13 @@ function stripTypeScriptSyntax(source: string): string {
 
 function loadRawConfig(configPath: string): TastyValidationConfig {
   if (configPath.endsWith('.json')) {
-    return JSON.parse(
-      readFileSync(configPath, 'utf-8'),
-    ) as TastyValidationConfig;
+    try {
+      return JSON.parse(readFileSync(configPath, 'utf-8')) as TastyValidationConfig;
+    } catch (error) {
+      throw new Error(
+        `tasty: ${configPath}: could not parse JSON config: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   // Try jiti first — it resolves imports and TypeScript natively.
