@@ -1,11 +1,17 @@
-import type { TSESTree } from '@typescript-eslint/utils';
+import type { TSESLint, TSESTree } from '@typescript-eslint/utils';
+import semver from 'semver';
 import { createRule } from '../create-rule.js';
+import { getInstalledTastyVersion } from '../config.js';
 import { TastyContext, styleObjectListeners } from '../context.js';
 import type { StyleContext } from '../context.js';
 import { getKeyName, getStringValue } from '../utils.js';
-import { SHORTHAND_MAPPING } from '../constants.js';
+import { PREFIXED_PROPERTIES, SHORTHAND_MAPPING } from '../constants.js';
+import { removePropertyWithComma } from '../fix-utils.js';
 
-type MessageIds = 'preferShorthand' | 'preferShorthandExtending';
+type MessageIds =
+  | 'preferShorthand'
+  | 'preferShorthandExtending'
+  | 'preferUnprefixed';
 
 const CSS_WIDE_KEYWORDS = new Set([
   'inherit',
@@ -34,6 +40,44 @@ function shorthandMapping(key: string, prop: TSESTree.Property) {
   return value && CSS_WIDE_KEYWORDS.has(value)
     ? { ...mapping, property: 'preset', hint: `preset: '${value}'` }
     : mapping;
+}
+
+/**
+ * What to do with a prefixed key whose Tasty style emits the prefix itself.
+ *
+ * - `rename`: nothing else in the object sets the style, so the key becomes it.
+ * - `remove`: the standard key is there with the same value, and its handler
+ *   already writes the prefixed declaration.
+ * - `conflict`: another key sets the style to a different value. The two
+ *   declarations disagree and only the author knows which one is meant.
+ */
+function prefixedResolution(
+  prop: TSESTree.Property,
+  property: string,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): 'rename' | 'remove' | 'conflict' {
+  const object = prop.parent as TSESTree.ObjectExpression;
+  const siblings = object.properties.filter(
+    (other): other is TSESTree.Property => {
+      if (other === prop || other.type !== 'Property' || other.computed) {
+        return false;
+      }
+      const name = getKeyName(other.key);
+      return (
+        name === property ||
+        (name !== null && PREFIXED_PROPERTIES[name]?.property === property)
+      );
+    },
+  );
+
+  if (siblings.length === 0) return 'rename';
+
+  const [standard] = siblings;
+  return siblings.length === 1 &&
+    getKeyName(standard.key) === property &&
+    sourceCode.getText(standard.value) === sourceCode.getText(prop.value)
+    ? 'remove'
+    : 'conflict';
 }
 
 function tokenOverrideHint(
@@ -99,12 +143,53 @@ export default createRule<[], MessageIds>({
         "When defining the complete style, prefer tasty shorthand '{{alternative}}' instead of '{{native}}'.{{overrideHint}} If this longhand is intentional, explicitly disable tasty/prefer-shorthand-property on this line with a reason.",
       preferShorthandExtending:
         "'{{native}}' changes one part of the base styles. '{{alternative}}' would replace the whole '{{property}}'.{{overrideHint}} If this longhand is intentional, explicitly disable tasty/prefer-shorthand-property on this line with a reason.",
+      preferUnprefixed:
+        "Tasty's '{{property}}' already emits '{{native}}' along with the standard property, so write only '{{property}}'.{{conflict}}",
     },
     schema: [],
   },
   defaultOptions: [],
   create(context) {
     const ctx = new TastyContext(context);
+
+    // Read on the first prefixed key, so files without one never touch the disk.
+    let tastyVersion: string | null | undefined;
+    function tastyAtLeast(version: string): boolean {
+      if (tastyVersion === undefined) {
+        tastyVersion = getInstalledTastyVersion(context.filename);
+      }
+      return (
+        tastyVersion !== null && semver.satisfies(tastyVersion, `>=${version}`)
+      );
+    }
+
+    function handlePrefixed(
+      prop: TSESTree.Property,
+      native: string,
+      property: string,
+    ) {
+      const resolution = prefixedResolution(prop, property, context.sourceCode);
+
+      context.report({
+        node: prop.key,
+        messageId: 'preferUnprefixed',
+        data: {
+          native,
+          property,
+          conflict:
+            resolution === 'conflict'
+              ? ` '${property}' is also set here to a different value: keep the one you mean.`
+              : '',
+        },
+        fix:
+          resolution === 'rename'
+            ? (fixer) => fixer.replaceText(prop.key, property)
+            : resolution === 'remove'
+              ? (fixer) =>
+                  removePropertyWithComma(fixer, prop, context.sourceCode)
+              : null,
+      });
+    }
 
     function handleStyleObject(node: TSESTree.ObjectExpression) {
       const styleCtx = ctx.getStyleContext(node);
@@ -116,6 +201,18 @@ export default createRule<[], MessageIds>({
 
         const key = getKeyName(prop.key);
         if (key === null) continue;
+
+        const prefixed = PREFIXED_PROPERTIES[key];
+        if (prefixed) {
+          // An older Tasty needs the prefixed key. Extension layers are
+          // reported too, whoever owns the base: the fix touches this key
+          // only, and the standard key overrides the base's value just as the
+          // prefixed one did.
+          if (tastyAtLeast(prefixed.since)) {
+            handlePrefixed(prop, key, prefixed.property);
+          }
+          continue;
+        }
 
         const mapping = shorthandMapping(key, prop);
         if (mapping) {

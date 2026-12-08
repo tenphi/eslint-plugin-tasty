@@ -1598,6 +1598,27 @@ export const SHORTHAND_MAPPING: Record<
 };
 
 /**
+ * Vendor-prefixed properties that a Tasty style emits on its own, next to the
+ * standard property. `since` is the first `@tenphi/tasty` release that does:
+ * with an older Tasty the prefixed key is still needed, so
+ * `prefer-shorthand-property` reports it only from that release on.
+ *
+ * These are not `SHORTHAND_MAPPING` rows. The Tasty style writes the prefixed
+ * property *and* the standard one, so the rename is not a pure key edit and
+ * the identical-CSS check in `constants.round-trip.test.ts` does not apply.
+ *
+ * Only the kebab-case key is listed. `WebkitUserSelect` starts with a capital
+ * letter, so Tasty reads it as a sub-element and it emits no CSS at all.
+ */
+export const PREFIXED_PROPERTIES: Record<
+  string,
+  { property: string; since: string }
+> = {
+  // Safari before 27.3 reads only the prefixed property.
+  '-webkit-user-select': { property: 'userSelect', since: '3.19.5' },
+};
+
+/**
  * CSS shorthands whose *longhands* are the preferred Tasty form — the reverse
  * of `SHORTHAND_MAPPING`.
  *

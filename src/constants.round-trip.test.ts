@@ -1,5 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import * as tasty from '@tenphi/tasty';
 import { renderStyles } from '@tenphi/tasty';
+import semver from 'semver';
+
+import { getInstalledTastyVersion } from './config.js';
 
 import {
   BOOLEAN_TRUE_PROPERTIES,
@@ -8,6 +12,7 @@ import {
   KNOWN_CSS_PROPERTIES,
   KNOWN_TASTY_PROPERTIES,
   POSITION_STYLES,
+  PREFIXED_PROPERTIES,
   PROPERTIES_WITHOUT_COLOR_TOKEN_EXPANSION,
   PROPERTIES_WITHOUT_CUSTOM_PROPERTY_EXPANSION,
   SHORTHAND_MAPPING,
@@ -130,6 +135,35 @@ const DIMENSION_VALUES = ['1x', '1x 2x', '0', 'auto', '10px', '50%', 'inherit'];
  * bucketing, not whether the rename is safe.
  */
 const COLOR_VALUES = ['#purple', 'red'];
+
+/**
+ * The sync guard for `PREFIXED_PROPERTIES`.
+ *
+ * `since` claims the first Tasty release whose style emits the prefixed
+ * property itself. The installed runtime is checked from whichever side of
+ * `since` it is on: before it the style must not emit the prefix, from it on
+ * it must emit both declarations. A wrong `since` fails one way or the other
+ * as the dev dependency moves.
+ */
+describe('prefixed properties', () => {
+  const installed = getInstalledTastyVersion(fileURLToPath(import.meta.url));
+
+  it('finds the installed Tasty', () => {
+    expect(installed).not.toBeNull();
+  });
+
+  it.each(
+    Object.entries(PREFIXED_PROPERTIES).map(
+      ([native, { property, since }]) => [property, native, since] as const,
+    ),
+  )('%s emits %s from Tasty %s on', (property, native, since) => {
+    const out = render(property, 'none') ?? '';
+    const emits = semver.satisfies(installed ?? '0.0.0', `>=${since}`);
+
+    expect(out.includes(`${native}: none;`), `Tasty ${installed}`).toBe(emits);
+    if (emits) expect(out).toMatch(/(^|; )user-select: none;/);
+  });
+});
 
 describe('auto-fixable shorthand renames', () => {
   const safeFixRenames = Object.entries(SHORTHAND_MAPPING).filter(

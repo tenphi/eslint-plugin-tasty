@@ -3,7 +3,7 @@
 Prefer Tasty's shorthand properties when defining a complete style, such as
 `fill` instead of `backgroundColor` or `height` instead of separate size constraints.
 
-**Presets:** warning in recommended and strict. **Fix:** autofix for pure key renames.
+**Presets:** warning in recommended and strict. **Fix:** autofix for pure key renames and for prefixed keys that Tasty emits itself.
 
 ## Why
 
@@ -72,12 +72,45 @@ override a preset's, so a complete style keeps it as written.
 Logical corners (`borderStartStartRadius` and the like) are left out on purpose:
 `radius` sets physical corners, so pointing a logical corner at it would be wrong.
 
+## Prefixed properties
+
+Some Tasty styles emit a vendor-prefixed property along with the standard one.
+Writing the prefixed key yourself duplicates it:
+
+| Prefixed key | Tasty | Since |
+| --- | --- | --- |
+| `'-webkit-user-select'` | `userSelect` | `@tenphi/tasty` 3.19.5 |
+
+The rule reads the version of `@tenphi/tasty` installed for the file and reports
+the prefixed key only from that release on. An older Tasty emits only the
+standard property, and Safari before 27.3 needs the prefixed one.
+
+```js
+// ❌ Tasty's 'userSelect' already emits '-webkit-user-select' along with the standard property, so write only 'userSelect'.
+tasty({ styles: { '-webkit-user-select': 'none' } });
+
+// ✅ After the autofix: emits `-webkit-user-select: none` and `user-select: none`
+tasty({ styles: { userSelect: 'none' } });
+
+// ❌ Reported without a fix: the two values disagree
+tasty({ styles: { userSelect: 'text', '-webkit-user-select': 'none' } });
+```
+
+The fix renames the key when it is alone, and removes it when `userSelect` is
+set to the same value next to it. When the values differ, keep the one you mean.
+
+Only the kebab-case key is checked. `WebkitUserSelect` starts with a capital
+letter, so Tasty reads it as a sub-element, not as a property.
+
 ## Autofix
 
 Only renames that change nothing but the key are fixed, outside extension
 layers: `backgroundColor` to `fill`, `borderRadius` to `radius`, and the logical
 axis renames such as `paddingBlock: '1x 2x'` to `blockPadding: '1x 2x'`, which
 emit the same `padding-block: 1x 2x`.
+
+A prefixed key that Tasty emits itself is fixed in every layer; see
+[Prefixed properties](#prefixed-properties).
 
 The others stay report-only. An edge longhand needs a `start`, `end` or side
 modifier in the value, and the axis handler resets the edge you do not name. A
@@ -87,7 +120,7 @@ had (`border-block: 1bw` renders nothing).
 ## Extension layers
 
 In an extension layer (`tasty(Base, {...})`, `tastyStatic(Base, {...})` or a
-`styles` prop), the report says the shorthand would replace the base's whole
+`styles` prop), the report for a longhand says the shorthand would replace the base's whole
 property, and has no fix. Styles merge per key there, so renaming the key
 replaces the base component's whole property instead of patching the part the
 layer writes: `paddingTop: '2x'` to `padding: '2x top'` sets the base's other
@@ -122,6 +155,11 @@ tasty(Button, { styles: { paddingTop: '2x' } });
 // ❌ Reported without a fix: the seam belongs in ./card
 tasty(Card, { styles: { paddingTop: '2x' } });
 ```
+
+A [prefixed key](#prefixed-properties) is the exception: it is reported and
+fixed in every extension layer, whoever owns the base. The fix changes only
+that key, and `userSelect` overrides the base's value just as the prefixed key
+did.
 
 ## Changing one part with a token
 
