@@ -204,6 +204,7 @@ export default createRule<[], MessageIds>({
       // Style objects are recognized by their imports, so check once all of
       // them are known.
       'Program:exit'() {
+        if (candidates.length === 0) return;
         // A local alias shadows a global one of the same name, and styles
         // merge with others (variants, spreads, `mergeStyles`), so a name
         // already written anywhere in the file, or suggested for another
