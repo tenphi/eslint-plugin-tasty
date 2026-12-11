@@ -144,7 +144,8 @@ tester.run('prefer-local-state-alias', rule, {
       const lookup = { fill: { '': 1, [LIT]: 2 } };
     `,
     // An interpolation the alias could not replace as it is: '|' binds
-    // tighter than '&', '!' tighter than both, and CSS functions hold no alias.
+    // tighter than '&', and '!' tighter than both. The rule does not look
+    // inside functions or attribute values.
     `
       import { tasty } from '@tenphi/tasty';
       const LIT = 'hovered & .on';
@@ -176,6 +177,42 @@ tester.run('prefer-local-state-alias', rule, {
       const LIT = 'hovered & .on';
       tasty({ styles: { fill: { '': '#white', [LIT]: '#purple', [\`\${LIT} | focused\`]: '#dark' } } });
     `,
+    // An interpolation next to other terms, without its own parentheses, is
+    // left alone even when it holds one term.
+    `
+      import { tasty } from '@tenphi/tasty';
+      const NARROW = '@(card, w < 480px)';
+      tasty({ styles: { gap: { '': '2x', [\`\${NARROW} & !compact\`]: '1x' } } });
+    `,
+    // Glued to other text, an interpolation is part of a token.
+    `
+      import { tasty } from '@tenphi/tasty';
+      const SIZE = 'large';
+      const CLS = 'on';
+      const KEY = 'size=';
+      const VAL = 'large';
+      tasty({ styles: { fill: { '': '#white', [\`size=\${SIZE}\`]: '#purple', [\`.\${CLS}\`]: '#dark', [\`\${KEY}\${VAL}\`]: '#black' } } });
+    `,
+    // A nested selector's block holds properties, not states.
+    `
+      import { tasty } from '@tenphi/tasty';
+      const PROP = 'fill';
+      tasty({ styles: { '&::before': { [PROP]: '#white', color: '#dark' } } });
+    `,
+    // Not a style object: an unannotated SCREAMING_CASE constant.
+    `
+      import { tasty } from '@tenphi/tasty';
+      const LIT = 'hovered & .on';
+      const ROW_STYLES = { fill: { '': '#white', [LIT]: '#dark' } };
+      tasty({ styles: ROW_STYLES });
+    `,
+    // A parameter is not a constant of this module.
+    `
+      import { tasty } from '@tenphi/tasty';
+      function row(LIT) {
+        return tasty({ styles: { fill: { '': '#white', [LIT]: '#dark' } } });
+      }
+    `,
   ],
   invalid: [
     // The case that started it: three state maps of one tasty() call.
@@ -199,17 +236,20 @@ tester.run('prefer-local-state-alias', rule, {
         },
       ],
     },
-    // camelCase names, `as const`, and a template literal with no interpolation.
+    // camelCase names, `as const`, `satisfies`, and a template literal with no
+    // interpolation.
     {
       code: `
         import { tasty } from '@tenphi/tasty';
         const clearTextMoving = 'clear-text & .resizing' as const;
         const litEdge = \`hovered & .on\`;
-        tasty({ styles: { fill: { '': false, [clearTextMoving]: '#surface', [litEdge]: '#purple' } } });
+        const PRESSED = 'pressed & .on' satisfies string;
+        tasty({ styles: { fill: { '': false, [clearTextMoving]: '#surface', [litEdge]: '#purple', [PRESSED]: '#dark' } } });
       `,
       errors: [
         error('clearTextMoving', '@clear-text-moving'),
         error('litEdge', '@lit-edge'),
+        error('PRESSED', '@pressed'),
       ],
     },
     // Template keys whose interpolations sit in their own parentheses, in a
@@ -233,25 +273,14 @@ tester.run('prefer-local-state-alias', rule, {
         error('LEFT_EDGE_LIT', '@left-edge-lit', 4),
       ],
     },
-    // A single term goes anywhere a term goes; a whole key is one unit.
+    // A whole key is one unit.
     {
       code: `
         import { tasty } from '@tenphi/tasty';
-        const NARROW = '@(card, w < 480px)';
-        const SIZED = 'size^=large';
         const LIT = 'hovered & .on';
-        tasty({
-          styles: {
-            gap: { '': '2x', [\`\${NARROW} & !compact\`]: '1x', [\`hovered | \${SIZED}\`]: '3x' },
-            fill: { '': '#white', [\`\${LIT}\`]: '#purple' },
-          },
-        });
+        tasty({ styles: { fill: { '': '#white', [\`\${LIT}\`]: '#purple' } } });
       `,
-      errors: [
-        error('NARROW', '@narrow', 3),
-        error('SIZED', '@sized', 4),
-        error('LIT', '@lit', 5),
-      ],
+      errors: [error('LIT', '@lit')],
     },
     // Sub-elements see their root's aliases.
     {
@@ -305,6 +334,53 @@ tester.run('prefer-local-state-alias', rule, {
       `,
       filename: withStates,
       errors: [error('MOBILE', '@mobile-2')],
+    },
+    // ...an alias of the component's styles or of a variant, which merge
+    // with the styles that use the constant.
+    {
+      code: `
+        import { tasty } from '@tenphi/tasty';
+        const LIT = 'hovered & .on';
+        const BASE_LIT = 'focused & .on';
+        tasty({
+          styles: {
+            '@lit': 'disabled',
+            fill: { '': '#white', '@lit': '#grey', [BASE_LIT]: '#purple' },
+          },
+          variants: {
+            danger: { '@base-lit': 'checked', color: { '': '#dark', [LIT]: '#danger' } },
+          },
+        });
+      `,
+      errors: [error('LIT', '@lit-2'), error('BASE_LIT', '@base-lit-2')],
+    },
+    // ...any '@name' written in the file: a spread base's alias, a global
+    // alias used without a config, the constant's own value. And two
+    // constants never get the same name.
+    {
+      code: `
+        import { tasty } from '@tenphi/tasty';
+        const BASE = { '@lit': 'pressed', color: { '': '#a', '@lit': '#b' } };
+        const LIT = 'hovered & .on';
+        const X = '@x & hovered';
+        const LIT_ON = 'hovered & .on';
+        const litOn = 'pressed & .on';
+        const MOBILE = 'narrow & !wide';
+        tasty({
+          styles: {
+            ...BASE,
+            padding: { '': '2x', '@mobile': '1x', [MOBILE]: '0' },
+            fill: { '': '#white', [LIT]: '#purple', [X]: '#dark', [LIT_ON]: '#grey', [litOn]: '#black' },
+          },
+        });
+      `,
+      errors: [
+        error('LIT', '@lit-2', 4),
+        error('X', '@x-2', 5),
+        error('LIT_ON', '@lit-on', 6),
+        error('litOn', '@lit-on-2', 7),
+        error('MOBILE', '@mobile-2', 8),
+      ],
     },
   ],
 });

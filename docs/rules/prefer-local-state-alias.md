@@ -64,20 +64,21 @@ const WINDOW_STYLES: Styles = {
 
 ## What is reported
 
-A `const` whose value is a plain string (a string literal or a template literal without interpolation, with or without `as const`), reported once, at its declaration, when:
+A `const` whose value is a plain string (a string literal or a template literal without interpolation, with or without `as const` or `satisfies`), reported once, at its declaration, when:
 
 - it is not exported;
-- every use of it is in a state key of a style object the plugin recognizes, and `'@alias'` can replace it there without changing what the key means. That holds for a whole computed key (`[X]`), and for an interpolation in a template key that is the whole key, sits in its own parentheses (`` `(${X}) & hovered` ``), or holds a single term (no `&`, `|`, `^` or `,` outside parentheses), in each case outside a CSS function such as `:has(…)`, `@media(…)` or `@root(…)`;
+- every use of it is in a state key of a style object the plugin recognizes, and `'@alias'` can replace it there without changing what the key means. That holds for a whole computed key (`[X]`), and for an interpolation in a template key that is the whole key or sits in its own parentheses (`` `(${X}) & hovered` ``). The rule does not look inside a function such as `:has(…)`, `@media(…)` or `@root(…)`, or inside an attribute value;
 - all those state maps belong to one root styles object. Sub-elements count toward their root, which their aliases see.
 
-The message suggests an alias named after the constant (`CLEAR_TEXT_MOVING` or `clearTextMoving` → `@clear-text-moving`). When that name is taken, by a built-in (`@media`), by an alias in `states` of your tasty config, or by a local alias where the constant is used, the suggestion gets a number (`@mobile-2`): a local alias wins over a global one of the same name, so reusing it would change the other keys that use it.
+The message suggests an alias named after the constant (`CLEAR_TEXT_MOVING` or `clearTextMoving` → `@clear-text-moving`). When that name is taken, by a built-in (`@media`), by an alias in `states` of your tasty config, by any `@name` already written in the file, or by the suggestion for another constant, the suggestion gets a number (`@mobile-2`). A local alias wins over a global one of the same name, and styles merge (variants, spreads, `mergeStyles`), so reusing a name could change other keys. Aliases in styles from another module are out of the rule's sight: check them when these styles merge with imported ones.
 
 ## Not reported
 
 - An exported constant, or one used anywhere else: as a value, a prop (`collapseState={COMPACT}`), in another constant, in a type.
-- A constant that several components, variants or `mergeStyles` arguments use. Each would need its own copy of the alias; a state that is shared belongs in `states` of `configure()`, which is a design-system decision.
+- A constant that several components use. Each would need its own copy of the alias; a state that is shared belongs in `states` of `configure()`, which is a design-system decision.
+- A constant used across a component's `styles` and its `variants`, or across several `mergeStyles` arguments. They merge into one object, but the rule leaves them alone.
 - A value that is not a plain string (a number, a call, a template with interpolation), `''` and `_`.
-- An interpolation the alias can't replace as it is. An alias is one unit, like an expression in parentheses, and Tasty's `|` binds tighter than `&`: with `X = 'a & b'`, `` `${X} | hovered` `` means `a & (b | hovered)`, while `'@x | hovered'` means `(a & b) | hovered`.
+- An interpolation that is neither the whole key nor in its own parentheses, even where the alias would fit. An alias is one unit, like an expression in parentheses, and Tasty's `|` binds tighter than `&`: with `X = 'a & b'`, `` `${X} | hovered` `` means `a & (b | hovered)`, while `'@x | hovered'` means `(a & b) | hovered`.
 - Objects the plugin does not read as styles, such as an unannotated `SCREAMING_CASE` constant or a loose state map passed as a style prop.
 
 ## Options

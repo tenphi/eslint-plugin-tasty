@@ -2,14 +2,9 @@ import type { TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.js';
 import { TastyContext } from '../context.js';
 import { BUILT_IN_STATE_PREFIXES } from '../constants.js';
-import { getStringValue, unwrapExpression } from '../utils.js';
+import { getKeyName, getStringValue, unwrapExpression } from '../utils.js';
 
 type MessageIds = 'preferLocalStateAlias';
-
-interface Candidate {
-  id: TSESTree.Identifier;
-  value: string;
-}
 
 /** `CLEAR_TEXT_MOVING` or `clearTextMoving` → `@clear-text-moving`. */
 function aliasFromName(name: string): string {
@@ -21,36 +16,20 @@ function aliasFromName(name: string): string {
   return `@${words || 'state'}`;
 }
 
-/**
- * Whether a state expression is one term, with no `&`, `|`, `^` or `,`
- * outside parentheses, brackets and quotes. An alias is one unit, so it can
- * stand for such a term anywhere a term goes.
- */
-function isSingleTerm(value: string): boolean {
-  let depth = 0;
-  let quote = '';
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (quote) {
-      if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '(' || ch === '[') {
-      depth++;
-    } else if (ch === ')' || ch === ']') {
-      depth--;
-    } else if (depth === 0 && '&|^,'.includes(ch) && value[i + 1] !== '=') {
-      return false;
-    }
+/** The node as its parent holds it, through `as const` or `satisfies`. */
+function outermost(node: TSESTree.Node): TSESTree.Node {
+  let wrapped = node;
+  while (wrapped.parent && unwrapExpression(wrapped.parent) === node) {
+    wrapped = wrapped.parent;
   }
-  return true;
+  return wrapped;
 }
 
 /**
  * Whether the text before an interpolation leaves it where a state term goes:
- * no quote or bracket is open, and every open parenthesis groups terms. One
- * that opens a function, such as `:has(`, `@media(` or `@root(`, holds CSS or
- * a query, where an alias does not go.
+ * no quote or bracket is open, and every open parenthesis groups terms. The
+ * rule does not look inside a function, such as `:has(`, `@media(` or
+ * `@root(`.
  */
 function isAtStateLevel(before: string): boolean {
   const groups: boolean[] = [];
@@ -81,13 +60,11 @@ function isAtStateLevel(before: string): boolean {
  * without changing what the key means. An alias resolves as one unit, while
  * Tasty's `|` binds tighter than `&`: with `X = 'a & b'`, `${X} | hovered` is
  * `a & (b | hovered)`, but `@x | hovered` is `(a & b) | hovered`. So the
- * interpolation must be the whole key, sit in its own parentheses, or hold a
- * single term.
+ * interpolation must be the whole key or sit in its own parentheses.
  */
 function isReplaceableInterpolation(
   template: TSESTree.TemplateLiteral,
   index: number,
-  value: string,
 ): boolean {
   const quasis = template.quasis.map((quasi) => quasi.value.cooked);
   if (quasis.some((quasi) => quasi === null)) return false;
@@ -104,7 +81,7 @@ function isReplaceableInterpolation(
     after.trim() === '';
   const isGrouped =
     before.trimEnd().endsWith('(') && after.trimStart().startsWith(')');
-  return isWholeKey || isGrouped || isSingleTerm(value);
+  return isWholeKey || isGrouped;
 }
 
 export default createRule<[], MessageIds>({
@@ -124,7 +101,7 @@ export default createRule<[], MessageIds>({
   defaultOptions: [],
   create(context) {
     const ctx = new TastyContext(context);
-    const candidates: Candidate[] = [];
+    const candidates: TSESTree.Identifier[] = [];
 
     /**
      * The style object whose state map this reference is a key of, when
@@ -132,7 +109,6 @@ export default createRule<[], MessageIds>({
      */
     function stateKeyStyles(
       reference: TSESTree.Node,
-      value: string,
     ): TSESTree.ObjectExpression | null {
       let key = reference;
       const template = reference.parent;
@@ -140,12 +116,7 @@ export default createRule<[], MessageIds>({
         const index = template.expressions.indexOf(
           reference as TSESTree.Expression,
         );
-        if (
-          index === -1 ||
-          !isReplaceableInterpolation(template, index, value)
-        ) {
-          return null;
-        }
+        if (!isReplaceableInterpolation(template, index)) return null;
         key = template;
       }
 
@@ -160,10 +131,7 @@ export default createRule<[], MessageIds>({
       }
 
       const stateMap = entry.parent;
-      let wrapped: TSESTree.Node = stateMap;
-      while (wrapped.parent && unwrapExpression(wrapped.parent) === stateMap) {
-        wrapped = wrapped.parent;
-      }
+      const wrapped = outermost(stateMap);
       const property = wrapped.parent;
       if (
         property?.type !== 'Property' ||
@@ -174,45 +142,40 @@ export default createRule<[], MessageIds>({
         return null;
       }
 
+      // A nested selector's block holds properties, not states.
+      if (ctx.isNestedSelectorKey(getKeyName(property.key) ?? '')) return null;
+
       const styles = property.parent;
       return ctx.isStateMap(stateMap, property) && ctx.isStyleObject(styles)
         ? styles
         : null;
     }
 
-    function check({ id, value }: Candidate): void {
+    function check(id: TSESTree.Identifier, taken: Set<string>): void {
       let scope: ReturnType<typeof context.sourceCode.getScope> | null =
         context.sourceCode.getScope(id);
       while (scope && !scope.set.has(id.name)) scope = scope.upper;
       const variable = scope?.set.get(id.name);
-      if (variable?.defs.length !== 1 || variable.defs[0].name !== id) return;
+      if (variable?.defs.length !== 1) return;
 
       // Every use must be a state key, and all of them in one root object,
       // where a single alias serves them all: sub-elements see their root's
-      // aliases, while another component or variant would need its own copy.
+      // aliases, while another component would need its own copy.
       let root: TSESTree.ObjectExpression | null = null;
-      const holders: TSESTree.ObjectExpression[] = [];
       for (const reference of variable.references) {
         if (reference.identifier === id) continue;
-        const styles = stateKeyStyles(reference.identifier, value);
+        const styles = stateKeyStyles(reference.identifier);
         if (!styles) return;
         const styleRoot = ctx.getRootStyleObject(styles);
         if (root && styleRoot !== root) return;
         root = styleRoot;
-        holders.push(styles);
       }
       if (!root) return;
 
-      // A local alias shadows a global one of the same name, so a taken name
-      // would change the other keys that use it.
-      const taken = new Set([
-        ...BUILT_IN_STATE_PREFIXES,
-        ...ctx.config.states,
-        ...holders.flatMap((styles) => ctx.getLocalStateAliases(styles)),
-      ]);
       const base = aliasFromName(id.name);
       let alias = base;
       for (let n = 2; taken.has(alias); n++) alias = `${base}-${n}`;
+      taken.add(alias);
 
       context.report({
         node: id,
@@ -236,12 +199,21 @@ export default createRule<[], MessageIds>({
         }
         const value = getStringValue(unwrapExpression(node.init));
         if (value === null || ['', '_'].includes(value.trim())) return;
-        candidates.push({ id: node.id, value });
+        candidates.push(node.id);
       },
       // Style objects are recognized by their imports, so check once all of
       // them are known.
       'Program:exit'() {
-        for (const candidate of candidates) check(candidate);
+        // A local alias shadows a global one of the same name, and styles
+        // merge with others (variants, spreads, `mergeStyles`), so a name
+        // already written anywhere in the file, or suggested for another
+        // constant, could change keys that use it.
+        const taken = new Set([
+          ...BUILT_IN_STATE_PREFIXES,
+          ...ctx.config.states,
+          ...(context.sourceCode.text.match(/@[A-Za-z][A-Za-z0-9-]*/g) ?? []),
+        ]);
+        for (const candidate of candidates) check(candidate, taken);
       },
     };
   },
