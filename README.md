@@ -1,5 +1,12 @@
 # @tenphi/eslint-plugin-tasty
 
+> [!WARNING]
+> **This repository is deprecated.** The plugin moved into the [Tasty repository](https://github.com/tenphi/tasty), in [`packages/eslint-plugin`](https://github.com/tenphi/tasty/tree/main/packages/eslint-plugin#readme), with its full history.
+>
+> - **Using the plugin?** Nothing changes: the npm package is still `@tenphi/eslint-plugin-tasty`, and new versions come from the Tasty repository.
+> - **Found a problem or have an idea?** [Open an issue in the Tasty repository](https://github.com/tenphi/tasty/issues).
+> - **Docs:** the text below and the rule pages here describe version 1.27.1 and stay only for old links. The [current docs](https://github.com/tenphi/tasty/tree/main/packages/eslint-plugin#readme) are in the Tasty repository.
+
 ESLint plugin for validating `tasty()`, `tastyStatic()`, `useStyles()`, `useGlobalStyles()`, and related APIs from `@tenphi/tasty`.
 
 Catch typos, invalid syntax, and enforce best practices in your tasty style objects at lint time.
